@@ -1,170 +1,166 @@
-import React, { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
-const INITIAL_TIMER = 40;
-const MAX_ROUNDS = 5;
-const SCORE_INCREMENT = 1;
+const ROUND_SECONDS = 15
+const MAX_ROUNDS = 5
+const OPTION_COUNT = 6
 
+const random = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min
+const clamp = (n) => Math.min(255, Math.max(0, n))
+const toColor = (rgb) => `rgb(${rgb.join(', ')})`
+
+// Easy: any colour. Hard: wrong answers are close shades of the target.
+function createRound(level) {
+    const target = [random(0, 255), random(0, 255), random(0, 255)]
+    const options = new Set([toColor(target)])
+    while (options.size < OPTION_COUNT) {
+        const rgb = level === 'hard'
+            ? target.map((c) => clamp(c + random(-55, 55)))
+            : [random(0, 255), random(0, 255), random(0, 255)]
+        options.add(toColor(rgb))
+    }
+    return { target: toColor(target), options: [...options].sort(() => Math.random() - 0.5) }
+}
+
+function readBest() {
+    try { return Number(localStorage.getItem('bestScore')) || 0 } catch { return 0 }
+}
 
 export default function Home() {
-    const [timer, setTimer] = useState(INITIAL_TIMER);
-    const [round, setRound] = useState(1);
-    const [score, setScore] = useState(0);
-    const [bestScore, setBestScore] = useState(() => parseInt(localStorage.getItem("bestScore")) || 0);
-    const [gameOver, setGameOver] = useState(false);
+    const [level, setLevel] = useState('easy')
+    const [game, setGame] = useState(() => ({ round: 1, score: 0, ...createRound('easy') }))
+    const [guess, setGuess] = useState(null) // null = still guessing
+    const [timeLeft, setTimeLeft] = useState(ROUND_SECONDS)
+    const [gameOver, setGameOver] = useState(false)
+    const [best, setBest] = useState(readBest)
 
-    const [feedBack, setFeedBack] = useState("");
-    const [rgbColor, setRgbColor] = useState(generateRandomColor());
-    const [options, setOptions] = useState(generateColorOptions(rgbColor));
+    const { round, score, target, options } = game
+    const answered = guess !== null
 
-    function generateRandomColor() {
-        const r = Math.floor(Math.random() * 256);
-        const g = Math.floor(Math.random() * 256);
-        const b = Math.floor(Math.random() * 256);
-        return `rgb(${r}, ${g}, ${b})`;
-    }
-    function generateColorOptions(correctColor) {
-        const options = [correctColor];
-        while (options.length < 6) {
-            const randomColor = generateRandomColor();
-            if (!options.includes(randomColor)) {
-                options.push(randomColor);
-            }
-        }
-        return options.sort(() => Math.random() - 0.5);
+    const restart = (newLevel = level) => {
+        setLevel(newLevel)
+        setGame({ round: 1, score: 0, ...createRound(newLevel) })
+        setGuess(null)
+        setTimeLeft(ROUND_SECONDS)
+        setGameOver(false)
     }
 
-    useEffect(() => {
-        if (gameOver) return;
-
-
-        const interval = setInterval(() => {
-            setTimer((prevTimer) => {
-                const newTimer = prevTimer - 0.1;
-                return newTimer > 0 ? newTimer : 0;
-            });
-        }, 10);
-
-        return () => clearInterval(interval);
-    }, [timer, gameOver]);
-
-
-    useEffect(() => {
-        if (timer <= 0) {
-            setFeedBack("🚫 Timeout");
-            // resetRound
-            resetRound();
-        }
-    }, [timer]);
-
-    const resetRound = () => {
-        if (round < MAX_ROUNDS) {
-            const newColor = generateRandomColor();
-            setRgbColor(newColor)
-            setOptions(generateColorOptions(newColor))
-
-            setTimeout(() => {
-                setFeedBack("")
-            }, 1000)
-
-            setTimer(INITIAL_TIMER);
-            setRound((prevRound) => prevRound + 1)
-        } else {
-            setGameOver(true)
-        }
-    };
-
-    const handleGuess = (guess) => {
-        if (guess === rgbColor) {
-            setFeedBack("✓ Correct");
-            const newScore = score + 1;
-            setScore(newScore);
-
-            if (newScore > bestScore) {
-                setBestScore(newScore)
-                localStorage.setItem("bestScore", newScore);
+    const answer = useCallback((color) => {
+        if (answered || gameOver) return
+        setGuess(color)
+        if (color === target) {
+            setGame((g) => ({ ...g, score: g.score + 1 }))
+            if (score + 1 > best) {
+                setBest(score + 1)
+                try { localStorage.setItem('bestScore', score + 1) } catch { /* storage blocked */ }
             }
-        } else {
-            setFeedBack("✗ Wrong")
         }
+    }, [answered, gameOver, target, score, best])
 
-        setTimeout(resetRound, 1000);
-    };
+    // Countdown, measured against the clock so it stays accurate
+    useEffect(() => {
+        if (answered || gameOver) return
+        const end = Date.now() + ROUND_SECONDS * 1000
+        const id = setInterval(() => setTimeLeft(Math.max(0, (end - Date.now()) / 1000)), 100)
+        return () => clearInterval(id)
+    }, [round, answered, gameOver, options])
 
-    const restartGame = () => {
-        setTimer(INITIAL_TIMER);
-        setRound(1);
-        setScore(0);
-        setGameOver(false);
-        setFeedBack("");
-        const newColor = generateRandomColor();
-        setRgbColor(newColor);
-        setOptions(generateColorOptions(newColor));
-    };
+    useEffect(() => {
+        if (timeLeft === 0) answer('timeout')
+    }, [timeLeft, answer])
 
+    // Show the result briefly, then move on
+    useEffect(() => {
+        if (!answered) return
+        const id = setTimeout(() => {
+            if (round === MAX_ROUNDS) return setGameOver(true)
+            setGame((g) => ({ ...g, round: g.round + 1, ...createRound(level) }))
+            setTimeLeft(ROUND_SECONDS)
+            setGuess(null)
+        }, 1200)
+        return () => clearTimeout(id)
+    }, [answered, round, level])
 
+    // Number keys 1-6 pick a colour
+    useEffect(() => {
+        const onKey = (e) => {
+            const color = options[Number(e.key) - 1]
+            if (color) answer(color)
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+    }, [options, answer])
+
+    let status = 'Pick the matching colour'
+    if (guess === target) status = '✓ Correct!'
+    else if (guess === 'timeout') status = '⏱ Time’s up'
+    else if (answered) status = '✗ Wrong'
+
+    const stats = [['Round', `${round}/${MAX_ROUNDS}`], ['Score', score, 'score'], ['Best', best]]
 
     return (
-        <div className=' overflow-hidden md:overflow-visible max-w-full '>
-            <header className='max-w-full h-20 flex items-center gap-6 justify-between md:mx-20 mx-10'>
-                <h1 className='md:text-3xl text-xl font-bold  font-sans text-sky-950'>COLOR GAME</h1>
-                <div data-testid="gameStatus" className='md:text-2xl text-lg font-medium'>
-                    {feedBack}
-                </div>
-            </header>
-            <hr className='border-b-2 border-red-800 max-w-full' />
-            <div className='flex justify-evenly gap-4 md:m-8 my-[4.5rem] max-w-full'>
-                {/* STATS */}
-                <div>
-                    <p className=' md:text-2xl font-medium'>TIME</p>
-                    <h2 className='font-medium md:text-xl'>{timer.toFixed(1)}</h2>
-                </div>
-                <div>
-                    <p className='md:text-2xl font-medium'>ROUND</p>
-                    <h2 className='font-medium md:text-xl'>{round}/5</h2>
-                </div>
-                <div>
-                    <p className='md:text-2xl font-medium'>SCORE</p>
-                    <h2 data-testid="score" className='font-medium md:text-xl'>{score}</h2>
-                </div>
-                <div>
-                    <p className=' md:text-2xl font-medium'>BEST</p>
-                    <h2 className='font-medium md:text-xl'>{bestScore}</h2>
-                </div>
-            </div>
-            {!gameOver ?
-                (<div className='max-w-full md:items-center grid justify-center place-self-center'>
-                    <div data-testid="colorBox" className='md:mx-[10rem] mx-6 md:w-[30rem] w-[20rem] md:h-[10rem] h-[6rem] items-center flex justify-center place-self-center rounded-lg' style={{ backgroundColor: rgbColor }}>
-                        <h2 dat-testid="gameInstruction" className='text-white md:text-2xl m-4 text-center  font-semibold'>WHAT COLOR IS THIS?</h2>
+        <main className="flex min-h-dvh items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-3xl border border-white/10 bg-white/5 p-5 shadow-2xl sm:p-8">
+                <header className="flex flex-wrap items-center justify-between gap-3">
+                    <h1 className="bg-gradient-to-r from-pink-400 via-amber-300 to-cyan-300 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
+                        Color Game
+                    </h1>
+                    <div role="group" aria-label="Difficulty" className="flex rounded-full bg-black/30 p-1 text-sm">
+                        {['easy', 'hard'].map((name) => (
+                            <button key={name} onClick={() => restart(name)} aria-pressed={level === name}
+                                className={`cursor-pointer rounded-full px-3 py-1 capitalize ${level === name ? 'bg-white font-semibold text-slate-900' : 'text-slate-300'}`}>
+                                {name}
+                            </button>
+                        ))}
                     </div>
+                </header>
 
-                    <div data-testid="colorOption" className='grid grid-cols-3 place-items-center place-self-center md:w-[40rem] w-[20rem] m-6 '>
-                        {options.map((color) => {
-                            return (
-                                <button key={color}
-                                    onClick={() => handleGuess(color)}
-                                    className='m-2 p-4 rounded-[100%] border-0 cursor-pointer md:w-[80px] w-[50px] md:h-[80px] h-[50px]'
-                                    style={{ backgroundColor: color }}
-                                    aria-label={`Choose color ${color}`}
-                                >
-                                </button>
-                            )
-                        })}
-                    </div>
-                </div>
-                ) : (
-                    <div className=' max-w-full md:items-center grid justify-center place-self-center '>
-                        <h2 className='flex md:justify-center md:text-3xl font-bold mx-5 mt-8 justify-center  '>Game Over! Thanks for playing. </h2>
-                        <p className=' flex justify-center md:text-xl'>Your Total Score: <strong>{score}</strong> </p>
-                        <button
-                            onClick={restartGame}
-                            data-testid="newGameButton"
-                            className='m-6 px-6 py-3 bg-blue-600 text-white md:text-lg font-semibold rounded-lg hover:bg-blue-700  flex justify-center cursor-pointer'
-                        >
-                            Play Again
+                <dl className="mt-5 grid grid-cols-3 gap-2 text-center">
+                    {stats.map(([label, value, testid]) => (
+                        <div key={label} className="rounded-xl bg-black/25 py-2">
+                            <dt className="text-xs uppercase tracking-widest text-slate-400">{label}</dt>
+                            <dd data-testid={testid} className="text-xl font-bold">{value}</dd>
+                        </div>
+                    ))}
+                </dl>
+
+                {gameOver ? (
+                    <div className="py-10 text-center">
+                        <p className="text-5xl" aria-hidden="true">{score === MAX_ROUNDS ? '🏆' : '🎨'}</p>
+                        <h2 className="mt-4 text-2xl font-bold">Game over</h2>
+                        <p className="mt-1 text-slate-300">You scored {score} out of {MAX_ROUNDS}.</p>
+                        <button data-testid="newGameButton" onClick={() => restart()}
+                            className="mt-6 cursor-pointer rounded-full bg-white px-8 py-3 font-semibold text-slate-900 hover:bg-slate-200">
+                            Play again
                         </button>
                     </div>
-                )
-            }
-        </div>
+                ) : (
+                    <>
+                        <div className="mt-5 flex items-center gap-3">
+                            <div className="h-2 flex-1 overflow-hidden rounded-full bg-black/30">
+                                <div className={`h-full rounded-full ${timeLeft < 5 ? 'bg-rose-400' : 'bg-emerald-400'}`}
+                                    style={{ width: `${(timeLeft / ROUND_SECONDS) * 100}%` }} />
+                            </div>
+                            <span className="w-8 text-right text-sm tabular-nums text-slate-300">{Math.ceil(timeLeft)}s</span>
+                        </div>
+
+                        <div data-testid="colorBox" className="mt-4 h-36 rounded-2xl ring-1 ring-white/20 sm:h-44" style={{ backgroundColor: target }} />
+                        <p data-testid="gameInstruction" className="mt-3 text-center text-sm text-slate-400">Which swatch matches the colour above?</p>
+                        <p data-testid="gameStatus" role="status" className="mt-1 h-7 text-center text-lg font-semibold">{status}</p>
+
+                        <div data-testid="colorOption" className="mt-3 grid grid-cols-3 gap-3">
+                            {options.map((color, i) => (
+                                <button key={color} onClick={() => answer(color)} disabled={answered}
+                                    aria-label={`Colour option ${i + 1}`}
+                                    style={{ backgroundColor: color }}
+                                    className={`h-20 rounded-2xl ring-offset-2 ring-offset-slate-900 transition enabled:cursor-pointer enabled:hover:-translate-y-1 enabled:hover:ring-2 focus-visible:ring-2 focus-visible:outline-none
+                                        ${answered && color === target ? 'scale-105 ring-4 ring-emerald-400' : ''}
+                                        ${answered && color === guess && color !== target ? 'ring-4 ring-rose-500' : ''}
+                                        ${answered && color !== target && color !== guess ? 'opacity-30' : ''}`} />
+                            ))}
+                        </div>
+                    </>
+                )}
+            </div>
+        </main>
     )
 }
